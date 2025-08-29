@@ -1,0 +1,165 @@
+# go inside your repo folder
+cd <your-repo-name>
+
+# create folder structure
+mkdir -p docker/app terraform jenkins
+
+# --- Dockerfile ---
+cat > docker/Dockerfile <<'EOF'
+FROM python:3.10-slim
+
+WORKDIR /app
+
+COPY app/requirements.txt requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY app/ .
+
+CMD ["python", "main.py"]
+EOF
+
+# --- requirements.txt ---
+cat > docker/app/requirements.txt <<'EOF'
+flask
+requests
+psycopg2-binary
+EOF
+
+# --- main.py ---
+cat > docker/app/main.py <<'EOF'
+from flask import Flask
+
+app = Flask(__name__)
+
+@app.route("/")
+def home():
+    return "AI Legal Agent is running on AWS Free Tier!"
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000)
+EOF
+
+# --- Terraform main.tf ---
+cat > terraform/main.tf <<'EOF'
+provider "aws" {
+  region = "us-east-1"
+}
+
+resource "aws_instance" "app_server" {
+  ami           = "ami-08c40ec9ead489470" # Amazon Linux 2 (Free Tier)
+  instance_type = "t2.micro"
+  key_name      = var.key_name
+
+  vpc_security_group_ids = [aws_security_group.app_sg.id]
+
+  user_data = <<-EOF
+              #!/bin/bash
+              yum update -y
+              amazon-linux-extras install docker -y
+              service docker start
+              usermod -a -G docker ec2-user
+              docker run -d -p 5000:5000 ${var.docker_image}
+              EOF
+
+  tags = {
+    Name = "AI-Agent-App"
+  }
+}
+
+resource "aws_security_group" "app_sg" {
+  name        = "app_sg"
+  description = "Allow inbound HTTP"
+
+  ingress {
+    from_port   = 5000
+    to_port     = 5000
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+output "ec2_public_ip" {
+  value = aws_instance.app_server.public_ip
+}
+EOF
+
+# --- variables.tf ---
+cat > terraform/variables.tf <<'EOF'
+variable "docker_image" {
+  description = "Docker image to deploy"
+  type        = string
+}
+
+variable "key_name" {
+  description = "AWS EC2 Key Pair name"
+  type        = string
+}
+EOF
+
+# --- outputs.tf ---
+cat > terraform/outputs.tf <<'EOF'
+output "ec2_public_ip" {
+  value = aws_instance.app_server.public_ip
+}
+EOF
+
+# --- terraform.tfvars.example ---
+cat > terraform/terraform.tfvars.example <<'EOF'
+docker_image = "your-dockerhub-username/ai-legal-agent:latest"
+key_name     = "your-aws-keypair-name"
+EOF
+
+# --- Jenkinsfile ---
+cat > jenkins/Jenkinsfile <<'EOF'
+pipeline {
+    agent any
+
+    stages {
+        stage('Build Docker Image') {
+            steps {
+                sh 'docker build -t ai-legal-agent ./docker'
+            }
+        }
+        stage('Push Docker Image') {
+            steps {
+                sh 'docker tag ai-legal-agent your-dockerhub-username/ai-legal-agent:latest'
+                sh 'docker push your-dockerhub-username/ai-legal-agent:latest'
+            }
+        }
+        stage('Terraform Deploy') {
+            steps {
+                dir('terraform') {
+                    sh 'terraform init'
+                    sh 'terraform apply -auto-approve'
+                }
+            }
+        }
+    }
+}
+EOF
+
+# --- README.md ---
+cat > README.md <<'EOF'
+# AI Legal Agent - Free Tier Deployment
+
+This project demonstrates deploying an AI Legal Agent web app using:
+- Docker
+- AWS Free Tier (EC2 + Security Groups)
+- Terraform (IaC)
+- Jenkins (CI/CD)
+
+## Quick Start
+1. Clone repo
+2. Update `terraform.tfvars` with your DockerHub image + AWS keypair
+3. Deploy:
+   ```bash
+   cd terraform
+   terraform init
+   terraform apply -auto-approve
